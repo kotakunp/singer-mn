@@ -1,10 +1,10 @@
+mod roll;
 mod theme;
 mod workspace;
 
 use gpui::{
     App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
 };
-use theme::Theme;
 use workspace::Workspace;
 
 fn main() {
@@ -19,12 +19,7 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |_, cx| {
-                cx.new(|_| Workspace {
-                    theme: Theme::default(),
-                    status: "No score loaded".into(),
-                })
-            },
+            |_, cx| cx.new(|_| Workspace::new()),
         )
         .ok();
         cx.activate(true);

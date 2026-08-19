@@ -1,15 +1,32 @@
 use gpui::{Context, IntoElement, Window, div, prelude::*, px};
+use singer_score::Score;
 
+use crate::roll::score_roll;
 use crate::theme::Theme;
 
 pub struct Workspace {
     pub theme: Theme,
     pub status: String,
+    pub score: Score,
+}
+
+impl Workspace {
+    pub fn new() -> Self {
+        let score = Score::from_json_str(include_str!("fixtures/mn_demo.json"))
+            .expect("bundled fixture must parse");
+        let status = format!("{} · {} BPM", score.item_name, score.bpm);
+        Self {
+            theme: Theme::default(),
+            status,
+            score,
+        }
+    }
 }
 
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
+        let layout = self.score.layout();
         div()
             .flex()
             .flex_col()
@@ -34,15 +51,7 @@ impl Render for Workspace {
                             .child(self.status.clone()),
                     ),
             )
-            .child(
-                div().flex_1().flex().flex_col().bg(theme.bg_panel).child(
-                    div()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .text_color(theme.text_muted)
-                        .child("score"),
-                ),
-            )
+            .child(score_roll(&layout, theme))
             .child(
                 div()
                     .h(px(48.))

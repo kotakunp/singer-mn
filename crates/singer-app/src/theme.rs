@@ -10,9 +10,7 @@ pub struct Theme {
     pub text_muted: Rgba,
     #[allow(dead_code)]
     pub accent: Rgba,
-    #[allow(dead_code)]
     pub note_fill: Rgba,
-    #[allow(dead_code)]
     pub lyric_fill: Rgba,
 }
 
