@@ -21,11 +21,11 @@ Rust is `rustc 1.97.1` / `cargo 1.97.1` at `C:\Users\kotak\.cargo\bin`.
 
 | Plan | Title | Priority | Effort | Depends on | Status |
 |------|-------|----------|--------|------------|--------|
-| 001  | Create Cargo workspace and verification baseline | P1 | S | — | TODO |
-| 002  | Implement singer-score (VocalRender JSON contract) | P1 | M | 001 | TODO |
-| 003  | Open a GPUI shell with Futureboard-inspired tokens | P1 | M | 001 | TODO |
-| 004  | Draw lyric lane + snap-grid piano roll from a score | P1 | L | 002, 003 | TODO |
-| 005  | Edit notes and lyrics; write JSON back to disk | P1 | M | 004 | TODO |
+| 001  | Create Cargo workspace and verification baseline | P1 | S | — | DONE (`2a2528e`) |
+| 002  | Implement singer-score (VocalRender JSON contract) | P1 | M | 001 | DONE (`bd95834`) |
+| 003  | Open a GPUI shell with Futureboard-inspired tokens | P1 | M | 001 | DONE (`6eb9b51`) |
+| 004  | Draw lyric lane + snap-grid piano roll from a score | P1 | L | 002, 003 | DONE (`e75cb1a`) |
+| 005  | Edit notes and lyrics; write JSON back to disk | P1 | M | 004 | DONE (`8668c34`) |
 
 Status values: TODO | IN PROGRESS | DONE | BLOCKED | REJECTED
 
