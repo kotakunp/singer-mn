@@ -1,7 +1,9 @@
+use serde::Serialize;
+
 use crate::error::ScoreError;
 use crate::score::Score;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VocalRenderEntry {
     pub item_name: String,
     pub word: Vec<String>,
@@ -34,5 +36,11 @@ impl Score {
             pitch2word,
             bpm: self.bpm,
         })
+    }
+}
+
+impl VocalRenderEntry {
+    pub fn to_json_string(&self) -> Result<String, ScoreError> {
+        Ok(serde_json::to_string_pretty(self)?)
     }
 }

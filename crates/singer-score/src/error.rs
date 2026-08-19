@@ -14,6 +14,10 @@ pub enum ScoreError {
     EmptyUnitText,
     #[error("unit {unit} must contain at least one note")]
     EmptyNotes { unit: usize },
+    #[error("unit index {unit} is out of range")]
+    UnitIndexOutOfRange { unit: usize },
+    #[error("note index {note} of unit {unit} is out of range")]
+    NoteIndexOutOfRange { unit: usize, note: usize },
     #[error("unknown note token {0}")]
     UnknownNoteToken(String),
     #[allow(dead_code)]

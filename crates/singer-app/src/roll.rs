@@ -1,14 +1,48 @@
-use gpui::{IntoElement, ParentElement, Styled, div, prelude::*, px};
+use gpui::{
+    App, Bounds, IntoElement, MouseDownEvent, ParentElement, Pixels, Point, Styled, Window, canvas,
+    div, prelude::*, px,
+};
 use singer_score::{BEAT_PX, LYRIC_H, PITCH_GUTTER_PX, PITCH_PX, PlacedNote, ScoreLayout};
 
 use crate::theme::Theme;
 
 const TOKEN_LABEL_MIN_WIDTH: f32 = 40.0;
 const NOTE_GAP_PX: f32 = 2.0;
+/// Extra empty quarter-note units so there is always an empty cell to click.
+const EMPTY_TAIL_BEATS: f64 = 2.0;
 
-pub fn score_roll(layout: &ScoreLayout, theme: Theme) -> impl IntoElement {
+pub fn pointer_to_score(
+    pos: Point<Pixels>,
+    origin: Point<Pixels>,
+    min_pitch: u8,
+    max_pitch: u8,
+) -> Option<(f64, u8)> {
+    let local_x = f32::from(pos.x - origin.x);
+    let local_y = f32::from(pos.y - origin.y);
+    if local_x < 0.0 || local_y < 0.0 {
+        return None;
+    }
+    let beat = f64::from(local_x / BEAT_PX);
+    let row = (local_y / PITCH_PX).floor();
+    if row < 0.0 {
+        return None;
+    }
+    let pitch = i32::from(max_pitch) - row as i32;
+    if pitch < i32::from(min_pitch) || pitch > i32::from(max_pitch) {
+        return None;
+    }
+    Some((beat, pitch as u8))
+}
+
+pub fn score_roll(
+    layout: &ScoreLayout,
+    theme: Theme,
+    selected: Option<(usize, usize)>,
+    on_mouse_down: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    on_bounds: impl Fn(Bounds<Pixels>, &mut App) + 'static,
+) -> impl IntoElement {
     let (min_pitch, max_pitch) = layout.visible_pitch_range();
-    let roll_w = beats_to_px(layout.total_beats);
+    let roll_w = beats_to_px(layout.total_beats + EMPTY_TAIL_BEATS);
     let roll_h = pitch_span_px(min_pitch, max_pitch);
 
     div()
@@ -32,7 +66,17 @@ pub fn score_roll(layout: &ScoreLayout, theme: Theme) -> impl IntoElement {
                         .flex_col()
                         .child(lyric_lane(layout, roll_w, theme))
                         .child(piano_grid(
-                            layout, min_pitch, max_pitch, roll_w, roll_h, theme,
+                            PianoGrid {
+                                layout,
+                                min_pitch,
+                                max_pitch,
+                                roll_w,
+                                roll_h,
+                                theme,
+                                selected,
+                            },
+                            on_mouse_down,
+                            on_bounds,
                         )),
                 ),
         )
@@ -100,15 +144,31 @@ fn lyric_lane(layout: &ScoreLayout, roll_w: f32, theme: Theme) -> impl IntoEleme
         }))
 }
 
-fn piano_grid(
-    layout: &ScoreLayout,
+struct PianoGrid<'a> {
+    layout: &'a ScoreLayout,
     min_pitch: u8,
     max_pitch: u8,
     roll_w: f32,
     roll_h: f32,
     theme: Theme,
+    selected: Option<(usize, usize)>,
+}
+
+fn piano_grid(
+    grid: PianoGrid<'_>,
+    on_mouse_down: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    on_bounds: impl Fn(Bounds<Pixels>, &mut App) + 'static,
 ) -> impl IntoElement {
-    let last_beat = layout.total_beats.ceil() as i32;
+    let PianoGrid {
+        layout,
+        min_pitch,
+        max_pitch,
+        roll_w,
+        roll_h,
+        theme,
+        selected,
+    } = grid;
+    let last_beat = (layout.total_beats + EMPTY_TAIL_BEATS).ceil() as i32;
     let beat_lines = (0..=last_beat).map(move |beat| {
         let is_bar = beat % 4 == 0;
         div()
@@ -134,25 +194,41 @@ fn piano_grid(
     });
 
     div()
+        .id("piano-grid")
         .relative()
         .w(px(roll_w))
         .h(px(roll_h))
         .min_w(px(roll_w))
         .min_h(px(roll_h))
         .bg(theme.bg_panel)
+        .on_any_mouse_down(on_mouse_down)
         .children(pitch_lines)
         .children(beat_lines)
         .children(
             layout
                 .notes
                 .iter()
-                .map(|note| placed_note(note, max_pitch, theme)),
+                .map(|note| placed_note(note, max_pitch, theme, selected)),
+        )
+        .child(
+            canvas(
+                move |bounds, _window, cx| on_bounds(bounds, cx),
+                |_bounds, (), _window, _cx| {},
+            )
+            .absolute()
+            .size_full(),
         )
 }
 
-fn placed_note(note: &PlacedNote, max_pitch: u8, theme: Theme) -> impl IntoElement {
+fn placed_note(
+    note: &PlacedNote,
+    max_pitch: u8,
+    theme: Theme,
+    selected: Option<(usize, usize)>,
+) -> impl IntoElement {
     let width = (beats_to_px(note.duration_beats) - NOTE_GAP_PX).max(1.0);
     let height = (PITCH_PX - NOTE_GAP_PX).max(1.0);
+    let is_selected = selected == Some((note.unit_index, note.note_index));
     let mut block = div()
         .absolute()
         .left(px(beats_to_px(note.start_beats)))
@@ -163,8 +239,16 @@ fn placed_note(note: &PlacedNote, max_pitch: u8, theme: Theme) -> impl IntoEleme
         .items_center()
         .px(px(4.))
         .overflow_hidden()
-        .bg(theme.note_fill)
-        .text_color(theme.text_muted)
+        .bg(if is_selected {
+            theme.accent
+        } else {
+            theme.note_fill
+        })
+        .text_color(if is_selected {
+            theme.bg_base
+        } else {
+            theme.text_muted
+        })
         .text_xs();
     if width > TOKEN_LABEL_MIN_WIDTH {
         block = block.child(token_label(note.token).to_string());

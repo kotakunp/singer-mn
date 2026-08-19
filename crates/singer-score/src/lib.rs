@@ -1,5 +1,6 @@
 //! VocalRender / Khalkha score document.
 
+mod edit;
 mod error;
 mod export;
 mod layout;

@@ -69,6 +69,31 @@ impl NoteValue {
         }
     }
 
+    pub fn is_dotted(self) -> bool {
+        matches!(
+            self,
+            Self::Dot1 | Self::Dot2 | Self::Dot4 | Self::Dot8 | Self::Dot16 | Self::Dot32
+        )
+    }
+
+    /// Toggle the dotted token of the same base duration.
+    pub fn toggle_dotted(self) -> Self {
+        match self {
+            Self::Note1 => Self::Dot1,
+            Self::Dot1 => Self::Note1,
+            Self::Note2 => Self::Dot2,
+            Self::Dot2 => Self::Note2,
+            Self::Note4 => Self::Dot4,
+            Self::Dot4 => Self::Note4,
+            Self::Note8 => Self::Dot8,
+            Self::Dot8 => Self::Note8,
+            Self::Note16 => Self::Dot16,
+            Self::Dot16 => Self::Note16,
+            Self::Note32 => Self::Dot32,
+            Self::Dot32 => Self::Note32,
+        }
+    }
+
     pub fn quarter_units(self) -> f64 {
         match self {
             Self::Note32 => 0.125,
@@ -126,6 +151,15 @@ mod tests {
             let back: NoteValue = serde_json::from_str(&json).expect("deserialize token");
             assert_eq!(back, value);
         }
+    }
+
+    #[test]
+    fn toggle_dotted_swaps_same_base() {
+        assert_eq!(NoteValue::Note8.toggle_dotted(), NoteValue::Dot8);
+        assert_eq!(NoteValue::Dot8.toggle_dotted(), NoteValue::Note8);
+        assert_eq!(NoteValue::Note1.toggle_dotted(), NoteValue::Dot1);
+        assert!(NoteValue::Dot4.is_dotted());
+        assert!(!NoteValue::Note4.is_dotted());
     }
 
     #[test]

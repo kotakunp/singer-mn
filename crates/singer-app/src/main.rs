@@ -19,7 +19,7 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |_, cx| cx.new(|_| Workspace::new()),
+            |window, cx| cx.new(|cx| Workspace::new(window, cx)),
         )
         .ok();
         cx.activate(true);

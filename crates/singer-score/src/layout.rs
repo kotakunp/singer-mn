@@ -49,6 +49,28 @@ impl ScoreLayout {
         }
         (min_pitch, max_pitch)
     }
+
+    /// Nearest note whose `[start, start+dur)` contains `beat` and
+    /// `midi == pitch`. None if the cell is empty.
+    pub fn hit_note(&self, beat: f64, pitch: u8) -> Option<(usize, usize)> {
+        let mut best: Option<(f64, usize, usize)> = None;
+        for note in &self.notes {
+            if note.midi_pitch != pitch {
+                continue;
+            }
+            let end = note.start_beats + note.duration_beats;
+            if beat < note.start_beats || beat >= end {
+                continue;
+            }
+            let center = note.start_beats + note.duration_beats / 2.0;
+            let dist = (beat - center).abs();
+            match best {
+                Some((best_dist, _, _)) if dist >= best_dist => {}
+                _ => best = Some((dist, note.unit_index, note.note_index)),
+            }
+        }
+        best.map(|(_, unit, note)| (unit, note))
+    }
 }
 
 impl Score {

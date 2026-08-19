@@ -8,7 +8,6 @@ pub struct Theme {
     pub border: Rgba,
     pub text: Rgba,
     pub text_muted: Rgba,
-    #[allow(dead_code)]
     pub accent: Rgba,
     pub note_fill: Rgba,
     pub lyric_fill: Rgba,
