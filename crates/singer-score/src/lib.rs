@@ -1,16 +1,11 @@
-//! VocalRender / Khalkha score document. Types land in plan 002.
+//! VocalRender / Khalkha score document.
 
-/// Workspace smoke test target. Remove when real types exist.
-pub fn workspace_ok() -> bool {
-    true
-}
+mod error;
+mod export;
+mod note;
+mod score;
 
-#[cfg(test)]
-mod tests {
-    use super::workspace_ok;
-
-    #[test]
-    fn workspace_compiles() {
-        assert!(workspace_ok());
-    }
-}
+pub use error::ScoreError;
+pub use export::VocalRenderEntry;
+pub use note::{NoteValue, ScoreNote};
+pub use score::{LyricUnit, Score, is_silence_marker, normalize_unit_text};
