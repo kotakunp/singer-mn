@@ -113,6 +113,92 @@ impl Score {
             Ok(())
         })
     }
+
+    /// Move the flattened note at `from` so it sits at `to` (0..=len-1).
+    /// Returns the new `(unit, note)` index of the moved note.
+    pub fn move_linear_note(
+        &mut self,
+        from: usize,
+        to: usize,
+    ) -> Result<(usize, usize), ScoreError> {
+        self.apply_edit(|score| {
+            let mut flats = flatten_notes(score)?;
+            if from >= flats.len() {
+                return Err(ScoreError::NoteIndexOutOfRange {
+                    unit: 0,
+                    note: from,
+                });
+            }
+            let dest = to.min(flats.len() - 1);
+            if from == dest {
+                return Ok(());
+            }
+            let item = flats.remove(from);
+            flats.insert(dest, item);
+            rebuild_units(score, flats);
+            Ok(())
+        })?;
+        let dest = {
+            let total: usize = self.units.iter().map(|unit| unit.notes.len()).sum();
+            to.min(total.saturating_sub(1))
+        };
+        linear_to_unit_note(self, dest)
+    }
+}
+
+struct FlatNote {
+    text: String,
+    note: ScoreNote,
+}
+
+fn flatten_notes(score: &Score) -> Result<Vec<FlatNote>, ScoreError> {
+    let mut flats = Vec::new();
+    for (unit_index, unit) in score.units.iter().enumerate() {
+        if unit.notes.is_empty() {
+            return Err(ScoreError::EmptyNotes { unit: unit_index });
+        }
+        for note in &unit.notes {
+            flats.push(FlatNote {
+                text: unit.text.clone(),
+                note: *note,
+            });
+        }
+    }
+    if flats.is_empty() {
+        return Err(ScoreError::EmptyUnits);
+    }
+    Ok(flats)
+}
+
+fn rebuild_units(score: &mut Score, flats: Vec<FlatNote>) {
+    let mut units: Vec<LyricUnit> = Vec::new();
+    for flat in flats {
+        if let Some(last) = units.last_mut()
+            && last.text == flat.text
+        {
+            last.notes.push(flat.note);
+            continue;
+        }
+        units.push(LyricUnit {
+            text: flat.text,
+            notes: vec![flat.note],
+        });
+    }
+    score.units = units;
+}
+
+fn linear_to_unit_note(score: &Score, linear: usize) -> Result<(usize, usize), ScoreError> {
+    let mut cursor = 0;
+    for (unit_index, unit) in score.units.iter().enumerate() {
+        if linear < cursor + unit.notes.len() {
+            return Ok((unit_index, linear - cursor));
+        }
+        cursor += unit.notes.len();
+    }
+    Err(ScoreError::NoteIndexOutOfRange {
+        unit: 0,
+        note: linear,
+    })
 }
 
 #[cfg(test)]
@@ -228,7 +314,7 @@ mod tests {
         assert_eq!(layout.hit_note(0.25, 60), Some((0, 0)));
         assert_eq!(layout.hit_note(1.2, 67), Some((1, 0)));
         assert_eq!(layout.hit_note(0.25, 67), None);
-        assert_eq!(layout.hit_note(0.5, 60), None);
+        assert_eq!(layout.hit_note(0.5, 60), Some((0, 0)));
     }
 
     #[test]
@@ -247,6 +333,27 @@ mod tests {
             Err(ScoreError::BpmOutOfRange(0))
         ));
         assert_eq!(score.bpm, 120);
+    }
+
+    #[test]
+    fn move_linear_note_reorders_and_keeps_lyrics() {
+        let mut score = mn_demo();
+        let moved = score.move_linear_note(0, 2).expect("move first to end");
+        assert_eq!(moved, (2, 0));
+        assert_eq!(score.units.len(), 3);
+        assert_eq!(score.units[0].text, "би");
+        assert_eq!(score.units[0].notes[0].midi_pitch, 64);
+        assert_eq!(score.units[1].text, "хайр");
+        assert_eq!(score.units[1].notes[0].midi_pitch, 67);
+        assert_eq!(score.units[2].text, "би");
+        assert_eq!(score.units[2].notes[0].midi_pitch, 60);
+        score.validate().expect("valid after reorder");
+
+        let back = score.move_linear_note(2, 0).expect("move back");
+        assert_eq!(back, (0, 0));
+        assert_eq!(score.units[0].notes[0].midi_pitch, 60);
+        assert_eq!(score.units[0].notes[1].midi_pitch, 64);
+        assert_eq!(score.units[0].text, "би");
     }
 
     #[test]

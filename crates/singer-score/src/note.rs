@@ -110,6 +110,43 @@ impl NoteValue {
             Self::Dot1 => 6.0,
         }
     }
+
+    /// Snap a free drag length (quarter-note units) to the nearest VocalRender token.
+    /// Never stores milliseconds; the shortest token is a 32nd.
+    pub fn snap_beats(beats: f64) -> Self {
+        let beats = if beats.is_finite() {
+            beats.max(Self::Note32.quarter_units())
+        } else {
+            Self::Note32.quarter_units()
+        };
+        let mut best = Self::Note32;
+        let mut best_dist = (best.quarter_units() - beats).abs();
+        for value in Self::ALL {
+            let dist = (value.quarter_units() - beats).abs();
+            if dist < best_dist {
+                best = value;
+                best_dist = dist;
+            }
+        }
+        best
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Note1 => "1",
+            Self::Note2 => "2",
+            Self::Note4 => "4",
+            Self::Note8 => "8",
+            Self::Note16 => "16",
+            Self::Note32 => "32",
+            Self::Dot1 => "1.",
+            Self::Dot2 => "2.",
+            Self::Dot4 => "4.",
+            Self::Dot8 => "8.",
+            Self::Dot16 => "16.",
+            Self::Dot32 => "32.",
+        }
+    }
 }
 
 impl Serialize for NoteValue {
@@ -160,6 +197,19 @@ mod tests {
         assert_eq!(NoteValue::Note1.toggle_dotted(), NoteValue::Dot1);
         assert!(NoteValue::Dot4.is_dotted());
         assert!(!NoteValue::Note4.is_dotted());
+    }
+
+    #[test]
+    fn snap_beats_picks_nearest_token() {
+        assert_eq!(NoteValue::snap_beats(0.5), NoteValue::Note8);
+        assert_eq!(NoteValue::snap_beats(0.51), NoteValue::Note8);
+        assert_eq!(NoteValue::snap_beats(0.74), NoteValue::Dot8);
+        assert_eq!(NoteValue::snap_beats(1.0), NoteValue::Note4);
+        assert_eq!(NoteValue::snap_beats(0.01), NoteValue::Note32);
+        assert_eq!(NoteValue::snap_beats(5.9), NoteValue::Dot1);
+        for value in NoteValue::ALL {
+            assert_eq!(NoteValue::snap_beats(value.quarter_units()), value);
+        }
     }
 
     #[test]

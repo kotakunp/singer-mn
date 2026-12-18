@@ -13,8 +13,24 @@ pub const DEFAULT_MIN_PITCH: u8 = 48;
 /// Default highest visible MIDI pitch (C6).
 pub const DEFAULT_MAX_PITCH: u8 = 84;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridHit {
+    Resize {
+        unit: usize,
+        note: usize,
+        linear: usize,
+    },
+    Body {
+        unit: usize,
+        note: usize,
+        linear: usize,
+    },
+    Tail,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlacedNote {
+    pub linear_index: usize,
     pub unit_index: usize,
     pub note_index: usize,
     pub midi_pitch: u8,
@@ -53,23 +69,112 @@ impl ScoreLayout {
     /// Nearest note whose `[start, start+dur)` contains `beat` and
     /// `midi == pitch`. None if the cell is empty.
     pub fn hit_note(&self, beat: f64, pitch: u8) -> Option<(usize, usize)> {
-        let mut best: Option<(f64, usize, usize)> = None;
+        self.placed_at(beat, Some(pitch))
+            .map(|note| (note.unit_index, note.note_index))
+    }
+
+    /// The note that owns this beat, any pitch. Sequential scores are monophonic.
+    pub fn hit_note_at_beat(&self, beat: f64) -> Option<(usize, usize)> {
+        self.placed_at(beat, None)
+            .map(|note| (note.unit_index, note.note_index))
+    }
+
+    pub fn placed_note(&self, unit: usize, note: usize) -> Option<&PlacedNote> {
+        self.notes
+            .iter()
+            .find(|placed| placed.unit_index == unit && placed.note_index == note)
+    }
+
+    fn placed_at(&self, beat: f64, pitch: Option<u8>) -> Option<&PlacedNote> {
+        let mut best: Option<(f64, &PlacedNote)> = None;
         for note in &self.notes {
-            if note.midi_pitch != pitch {
+            if let Some(pitch) = pitch
+                && note.midi_pitch != pitch
+            {
                 continue;
             }
             let end = note.start_beats + note.duration_beats;
-            if beat < note.start_beats || beat >= end {
+            // Inclusive right edge: the stretch grip sits on `end`.
+            if beat < note.start_beats || beat > end {
                 continue;
             }
             let center = note.start_beats + note.duration_beats / 2.0;
             let dist = (beat - center).abs();
             match best {
-                Some((best_dist, _, _)) if dist >= best_dist => {}
-                _ => best = Some((dist, note.unit_index, note.note_index)),
+                Some((best_dist, _)) if dist >= best_dist => {}
+                _ => best = Some((dist, note)),
             }
         }
-        best.map(|(_, unit, note)| (unit, note))
+        best.map(|(_, note)| note)
+    }
+
+    /// True when `beat` is on the right-edge handle of the note at this pitch.
+    /// The handle includes a slop *past* the note so it stays hittable after release.
+    pub fn hit_resize_handle(&self, beat: f64, pitch: u8, handle_beats: f64) -> bool {
+        matches!(
+            self.hit_grid(beat, pitch, handle_beats),
+            GridHit::Resize { .. }
+        )
+    }
+
+    pub fn hit_grid(&self, beat: f64, pitch: u8, handle_beats: f64) -> GridHit {
+        let handle = handle_beats.max(0.12);
+        for note in self.notes.iter().rev() {
+            if note.midi_pitch != pitch {
+                continue;
+            }
+            let end = note.start_beats + note.duration_beats;
+            if beat >= end - handle && beat <= end + handle {
+                return GridHit::Resize {
+                    unit: note.unit_index,
+                    note: note.note_index,
+                    linear: note.linear_index,
+                };
+            }
+        }
+        if let Some(note) = self.placed_at(beat, Some(pitch)) {
+            return GridHit::Body {
+                unit: note.unit_index,
+                note: note.note_index,
+                linear: note.linear_index,
+            };
+        }
+        if let Some(note) = self.placed_at(beat, None) {
+            return GridHit::Body {
+                unit: note.unit_index,
+                note: note.note_index,
+                linear: note.linear_index,
+            };
+        }
+        GridHit::Tail
+    }
+
+    /// Insertion index (0..=len) if a dragged note is dropped at `beat`.
+    pub fn insert_index_at_beat(&self, beat: f64, exclude_linear: usize) -> usize {
+        let mut index = 0;
+        for note in &self.notes {
+            if note.linear_index == exclude_linear {
+                continue;
+            }
+            if beat >= note.start_beats + note.duration_beats / 2.0 {
+                index += 1;
+            }
+        }
+        index
+    }
+
+    pub fn insert_line_beats(&self, insert_index: usize, exclude_linear: usize) -> f64 {
+        let mut seen = 0;
+        for note in &self.notes {
+            if note.linear_index == exclude_linear {
+                continue;
+            }
+            if seen == insert_index {
+                return note.start_beats;
+            }
+            seen += 1;
+        }
+        self.total_beats
     }
 }
 
@@ -84,6 +189,7 @@ impl Score {
             for (note_index, note) in unit.notes.iter().enumerate() {
                 let duration = note.note_value.quarter_units();
                 notes.push(PlacedNote {
+                    linear_index: notes.len(),
                     unit_index,
                     note_index,
                     midi_pitch: note.midi_pitch,
@@ -188,6 +294,25 @@ mod tests {
         assert_eq!(layout.units[1].text, "хайр");
         assert_eq!(layout.units[1].start_beats, 1.0);
         assert_eq!(layout.units[1].duration_beats, 1.0);
+    }
+
+    #[test]
+    fn hit_note_at_beat_ignores_pitch() {
+        let layout = mn_demo().layout();
+        assert_eq!(layout.hit_note_at_beat(0.25), Some((0, 0)));
+        assert_eq!(layout.hit_note_at_beat(0.75), Some((0, 1)));
+        assert_eq!(layout.hit_note_at_beat(1.2), Some((1, 0)));
+        assert_eq!(layout.hit_note_at_beat(2.1), None);
+    }
+
+    #[test]
+    fn resize_handle_is_the_right_edge() {
+        let layout = mn_demo().layout();
+        assert!(layout.hit_resize_handle(0.48, 60, 0.1));
+        assert!(layout.hit_resize_handle(0.5, 60, 0.1));
+        assert!(layout.hit_resize_handle(0.58, 60, 0.1));
+        assert!(!layout.hit_resize_handle(0.1, 60, 0.1));
+        assert!(!layout.hit_resize_handle(0.48, 67, 0.1));
     }
 
     #[test]

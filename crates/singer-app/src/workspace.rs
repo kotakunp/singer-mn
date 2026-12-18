@@ -2,16 +2,29 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     Bounds, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Window, div, prelude::*, px,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Window, div, prelude::*, px,
 };
-use singer_score::{NoteValue, Score};
+use singer_score::{BEAT_PX, GridHit, NoteValue, Score};
 
-use crate::roll::{pointer_to_score, score_roll};
+use crate::roll::{NotePreview, RESIZE_HANDLE_PX, pointer_to_score, score_roll};
 use crate::theme::Theme;
 
 struct LyricEdit {
     unit: usize,
     draft: String,
+}
+
+enum DragOp {
+    Resize { unit: usize, note: usize },
+    Move { linear: usize },
+    Draw { start_beats: f64, pitch: u8 },
+}
+
+struct Drag {
+    op: DragOp,
+    moved: bool,
+    preview: Option<NotePreview>,
+    insert_at: Option<usize>,
 }
 
 pub struct Workspace {
@@ -20,6 +33,7 @@ pub struct Workspace {
     pub score: Score,
     selected: Option<(usize, usize)>,
     lyric_edit: Option<LyricEdit>,
+    drag: Option<Drag>,
     grid_bounds: Option<Bounds<Pixels>>,
     focus_handle: FocusHandle,
     lyric_focus: FocusHandle,
@@ -38,6 +52,7 @@ impl Workspace {
             score,
             selected: None,
             lyric_edit: None,
+            drag: None,
             grid_bounds: None,
             focus_handle,
             lyric_focus: cx.focus_handle(),
@@ -181,6 +196,35 @@ impl Workspace {
         }
     }
 
+    fn pointer_score(
+        &self,
+        position: gpui::Point<Pixels>,
+    ) -> Option<(f64, u8, singer_score::ScoreLayout)> {
+        let bounds = self.grid_bounds?;
+        let layout = self.score.layout();
+        let (min_pitch, max_pitch) = layout.visible_pitch_range();
+        let (beat, pitch) = pointer_to_score(position, bounds.origin, min_pitch, max_pitch)?;
+        Some((beat, pitch, layout))
+    }
+
+    fn handle_beats() -> f64 {
+        f64::from(RESIZE_HANDLE_PX / BEAT_PX)
+    }
+
+    fn describe_selection(&mut self) {
+        let Some((unit, note)) = self.selected else {
+            return;
+        };
+        let Some(placed) = self.score.units.get(unit).and_then(|u| u.notes.get(note)) else {
+            return;
+        };
+        self.status = format!(
+            "{}  {}  grip = stretch · body = move/reorder",
+            self.score.units[unit].text,
+            placed.note_value.as_token()
+        );
+    }
+
     fn on_grid_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -191,23 +235,17 @@ impl Workspace {
         if self.lyric_edit.is_some() {
             self.cancel_lyric_edit(window);
         }
-        let Some(bounds) = self.grid_bounds else {
-            return;
-        };
-        let layout = self.score.layout();
-        let (min_pitch, max_pitch) = layout.visible_pitch_range();
-        let Some((beat, pitch)) =
-            pointer_to_score(event.position, bounds.origin, min_pitch, max_pitch)
-        else {
+        let Some((beat, pitch, layout)) = self.pointer_score(event.position) else {
             return;
         };
         if event.button == MouseButton::Right {
-            if let Some((unit, note)) = layout.hit_note(beat, pitch) {
+            if let Some((unit, note)) = layout
+                .hit_note(beat, pitch)
+                .or_else(|| layout.hit_note_at_beat(beat))
+            {
                 match self.score.remove_note(unit, note) {
                     Ok(()) => {
-                        if self.selected == Some((unit, note)) {
-                            self.selected = None;
-                        }
+                        self.selected = None;
                         self.status = "removed note".to_string();
                     }
                     Err(err) => self.status = err.to_string(),
@@ -219,20 +257,200 @@ impl Workspace {
         if event.button != MouseButton::Left {
             return;
         }
-        if let Some(hit) = layout.hit_note(beat, pitch) {
-            self.selected = Some(hit);
-            self.status = format!("selected unit {} note {}", hit.0, hit.1);
-        } else {
-            match self.score.add_unit("la", pitch, NoteValue::Note8) {
-                Ok(()) => {
-                    let unit = self.score.units.len() - 1;
-                    self.selected = Some((unit, 0));
-                    self.status = format!("added la @ {pitch}");
+        if self.drag.is_some() {
+            self.finish_drag(cx);
+        }
+        if event.click_count >= 2 {
+            if let Some(hit) = layout
+                .hit_note(beat, pitch)
+                .or_else(|| layout.hit_note_at_beat(beat))
+            {
+                self.selected = Some(hit);
+                self.start_lyric_edit(window);
+            }
+            cx.notify();
+            return;
+        }
+
+        match layout.hit_grid(beat, pitch, Self::handle_beats()) {
+            GridHit::Resize { unit, note, .. } => {
+                self.selected = Some((unit, note));
+                self.drag = Some(Drag {
+                    op: DragOp::Resize { unit, note },
+                    moved: false,
+                    preview: None,
+                    insert_at: None,
+                });
+                self.describe_selection();
+            }
+            GridHit::Body { unit, note, linear } => {
+                self.selected = Some((unit, note));
+                if layout
+                    .placed_note(unit, note)
+                    .is_some_and(|placed| placed.midi_pitch != pitch)
+                    && let Err(err) = self.score.set_note_pitch(unit, note, pitch)
+                {
+                    self.status = err.to_string();
                 }
-                Err(err) => self.status = err.to_string(),
+                self.drag = Some(Drag {
+                    op: DragOp::Move { linear },
+                    moved: false,
+                    preview: None,
+                    insert_at: Some(linear),
+                });
+                self.describe_selection();
+            }
+            GridHit::Tail => {
+                let start_beats = layout.total_beats;
+                let value = NoteValue::Note8;
+                self.drag = Some(Drag {
+                    op: DragOp::Draw { start_beats, pitch },
+                    moved: false,
+                    preview: Some(NotePreview {
+                        start_beats,
+                        duration_beats: value.quarter_units(),
+                        midi_pitch: pitch,
+                        token: value.as_token(),
+                    }),
+                    insert_at: None,
+                });
+                self.status = "drag right to set length · release to place".to_string();
             }
         }
         cx.notify();
+    }
+
+    fn on_grid_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !event.dragging() && self.drag.is_none() {
+            return;
+        }
+        let Some(mut drag) = self.drag.take() else {
+            return;
+        };
+        let Some((beat, pitch, layout)) = self.pointer_score(event.position) else {
+            self.drag = Some(drag);
+            return;
+        };
+        match drag.op {
+            DragOp::Resize { unit, note } => {
+                let Some(placed) = layout.placed_note(unit, note) else {
+                    self.drag = Some(drag);
+                    return;
+                };
+                let value = NoteValue::snap_beats(beat - placed.start_beats);
+                if self
+                    .score
+                    .units
+                    .get(unit)
+                    .and_then(|u| u.notes.get(note))
+                    .is_some_and(|n| n.note_value != value)
+                {
+                    drag.moved = true;
+                    if let Err(err) = self.score.set_note_value(unit, note, value) {
+                        self.status = err.to_string();
+                    } else {
+                        self.status = format!("length {}", value.as_token());
+                    }
+                }
+            }
+            DragOp::Move { linear } => {
+                drag.moved = true;
+                let insert_at = layout.insert_index_at_beat(beat, linear);
+                drag.insert_at = Some(insert_at);
+                if let Some((unit, note)) = layout
+                    .notes
+                    .iter()
+                    .find(|placed| placed.linear_index == linear)
+                    .map(|placed| (placed.unit_index, placed.note_index))
+                {
+                    if self
+                        .score
+                        .units
+                        .get(unit)
+                        .and_then(|u| u.notes.get(note))
+                        .is_some_and(|n| n.midi_pitch != pitch)
+                        && let Err(err) = self.score.set_note_pitch(unit, note, pitch)
+                    {
+                        self.status = err.to_string();
+                    }
+                    self.status = format!("move to slot {insert_at} · pitch {pitch}");
+                }
+            }
+            DragOp::Draw { start_beats, .. } => {
+                drag.moved = true;
+                let value = NoteValue::snap_beats(beat - start_beats);
+                drag.preview = Some(NotePreview {
+                    start_beats,
+                    duration_beats: value.quarter_units(),
+                    midi_pitch: pitch,
+                    token: value.as_token(),
+                });
+                if let DragOp::Draw {
+                    pitch: draw_pitch, ..
+                } = &mut drag.op
+                {
+                    *draw_pitch = pitch;
+                }
+                self.status = format!("place {}", value.as_token());
+            }
+        }
+        self.drag = Some(drag);
+        cx.notify();
+    }
+
+    fn finish_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        match drag.op {
+            DragOp::Draw { pitch, .. } => {
+                let value = drag
+                    .preview
+                    .map(|preview| NoteValue::snap_beats(preview.duration_beats))
+                    .unwrap_or(NoteValue::Note8);
+                match self.score.add_unit("la", pitch, value) {
+                    Ok(()) => {
+                        let unit = self.score.units.len() - 1;
+                        self.selected = Some((unit, 0));
+                        self.status = format!("added la {}", value.as_token());
+                    }
+                    Err(err) => self.status = err.to_string(),
+                }
+            }
+            DragOp::Move { linear } => {
+                if let Some(insert_at) = drag.insert_at
+                    && insert_at != linear
+                {
+                    match self.score.move_linear_note(linear, insert_at) {
+                        Ok(new_sel) => {
+                            self.selected = Some(new_sel);
+                            self.describe_selection();
+                        }
+                        Err(err) => self.status = err.to_string(),
+                    }
+                } else if !drag.moved {
+                    self.describe_selection();
+                }
+            }
+            DragOp::Resize { .. } => {
+                self.describe_selection();
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_grid_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_drag(cx);
     }
 
     fn on_editor_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -430,6 +648,28 @@ impl Render for Workspace {
             cx.notify();
         }));
         if self.selected.is_some() && !editing {
+            for (id, value) in [
+                ("nv-1", NoteValue::Note1),
+                ("nv-2", NoteValue::Note2),
+                ("nv-4", NoteValue::Note4),
+                ("nv-8", NoteValue::Note8),
+                ("nv-16", NoteValue::Note16),
+                ("nv-32", NoteValue::Note32),
+            ] {
+                chrome = chrome.child(self.chrome_button(
+                    id,
+                    value.short_label(),
+                    cx,
+                    move |this, cx| {
+                        this.set_selected_value(value);
+                        cx.notify();
+                    },
+                ));
+            }
+            chrome = chrome.child(self.chrome_button("dot", "·", cx, |this, cx| {
+                this.toggle_selected_dotted();
+                cx.notify();
+            }));
             chrome = chrome.child(self.chrome_button("delete", "Delete", cx, |this, cx| {
                 this.remove_selected();
                 cx.notify();
@@ -441,6 +681,9 @@ impl Render for Workspace {
             .track_focus(&self.focus_handle)
             .key_context("ScoreEditor")
             .on_key_down(cx.listener(Self::on_editor_key))
+            .on_mouse_move(cx.listener(Self::on_grid_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_grid_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_grid_mouse_up))
             .flex()
             .flex_col()
             .size_full()
@@ -451,6 +694,15 @@ impl Render for Workspace {
                 &layout,
                 theme,
                 selected,
+                self.drag.as_ref().and_then(|drag| drag.preview),
+                self.drag.as_ref().and_then(|drag| {
+                    let insert_at = drag.insert_at?;
+                    let linear = match drag.op {
+                        DragOp::Move { linear } => linear,
+                        _ => return None,
+                    };
+                    Some(layout.insert_line_beats(insert_at, linear))
+                }),
                 cx.listener(Self::on_grid_mouse_down),
                 move |bounds, app| {
                     entity.update(app, |this, _cx| {
